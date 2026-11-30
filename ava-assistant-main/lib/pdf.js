@@ -74,6 +74,12 @@ function fmt(n) {
   return Number(n.toFixed(2)).toString();
 }
 
+export function strWidth(text, size, bold = false) {
+  return textWidth(toWinAnsi(text), size, bold);
+}
+
+export const PAGE_SIZE = { w: PAGE_W, h: PAGE_H, margin: MARGIN };
+
 export const COLORS = {
   maroon: [0.424, 0.114, 0.125],
   text: [0.1, 0.1, 0.1],
@@ -167,6 +173,18 @@ export class PdfDoc {
   hline(y, color = COLORS.line) {
     const [r, g, b] = color;
     this.ops.push(`${fmt(r)} ${fmt(g)} ${fmt(b)} RG 0.5 w ${fmt(MARGIN)} ${fmt(y)} m ${fmt(PAGE_W - MARGIN)} ${fmt(y)} l S`);
+  }
+
+  textAt(text, x, y, opts = {}) {
+    this.drawText(toWinAnsi(text), x, y, opts);
+  }
+
+  curve(x1, y1, x2, y2, color = COLORS.muted, width = 1) {
+    const [r, g, b] = color;
+    const mx = (x1 + x2) / 2;
+    this.ops.push(
+      `${fmt(r)} ${fmt(g)} ${fmt(b)} RG ${fmt(width)} w ${fmt(x1)} ${fmt(y1)} m ${fmt(mx)} ${fmt(y1)} ${fmt(mx)} ${fmt(y2)} ${fmt(x2)} ${fmt(y2)} c S`
+    );
   }
 
   titleBar(title, subtitle) {

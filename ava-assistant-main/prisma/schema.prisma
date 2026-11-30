@@ -45,6 +45,7 @@ model Course {
   conversations Conversation[]
   usageStats    UsageStat[]
   feedbacks     ResponseFeedback[]
+  generated     GeneratedMaterial[]
   createdAt     DateTime           @default(now())
 
   @@unique([institutionId, ltiContextId])
@@ -93,6 +94,7 @@ model Document {
   fileData           Bytes?
   studentCanDownload Boolean @default(false)
   chunks     Chunk[]
+  summary    DocumentSummary?
   createdAt  DateTime       @default(now())
 }
 
@@ -157,4 +159,47 @@ model UsageStat {
   createdAt    DateTime @default(now())
 
   @@unique([courseId, userSub])
+}
+
+model DocumentSummary {
+  id          String   @id @default(cuid())
+  document    Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId  String   @unique
+  contentHash String
+  summary     String
+  mindmap     String?
+  createdAt   DateTime @default(now())
+}
+
+enum GeneratedStatus {
+  QUEUED
+  RUNNING
+  DONE
+  FAILED
+}
+
+model GeneratedMaterial {
+  id           String          @id @default(cuid())
+  course       Course          @relation(fields: [courseId], references: [id])
+  courseId     String
+  userSub      String
+  userName     String?
+  kind         String
+  title        String
+  documentIds  Json
+  selectionKey String
+  status       GeneratedStatus @default(QUEUED)
+  progress     Int             @default(0)
+  stage        String?
+  result       Json?
+  error        String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  finishedAt   DateTime?
+  expiresAt    DateTime
+
+  @@index([courseId, userSub, createdAt])
+  @@index([status, createdAt])
+  @@index([selectionKey, status])
+  @@index([expiresAt])
 }

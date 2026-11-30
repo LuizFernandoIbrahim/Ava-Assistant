@@ -5,7 +5,7 @@ import { prisma } from "./db";
 const DEFAULT_INSTITUTION_NAME = "Instituição padrão (pré-LTI)";
 const CONVERSATION_TTL_DAYS = 150;
 
-async function getOrCreateCourse(courseId, courseLabel) {
+export async function getOrCreateCourse(courseId, courseLabel) {
   const ltiContextId = courseId || "default";
 
   let institution = await prisma.institution.findFirst({

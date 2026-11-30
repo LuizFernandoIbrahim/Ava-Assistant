@@ -5,11 +5,12 @@ import Image from "next/image";
 import { THEME_KEY, readStoredTheme, type Theme } from "../lib/theme";
 import { SOBRE_CARDS_TEXT, INTRO_DESC, SOBRE_DESC, CONTACT } from "../lib/liaInfo";
 import RenameableName, { RENAME_STYLES } from "./RenameableName";
+import GeneratedCard, { GENERATED_CARD_STYLES, type Artifact } from "./GeneratedCard";
 
-type Message = { role: string; content: string; ts?: string; sources?: string[]; feedback?: "up" | "down"; local?: boolean };
+type Message = { role: string; content: string; ts?: string; sources?: string[]; feedback?: "up" | "down"; local?: boolean; artifact?: Artifact };
 const ACCESS_KEY = "lia-access";
 
-type ChatResult = { reply: string; expiresAt?: string; replyTs?: string; sources?: string[]; userTs?: string };
+type ChatResult = { reply: string; expiresAt?: string; replyTs?: string; sources?: string[]; userTs?: string; artifact?: Artifact };
 type StreamEvent = { type: string; phase?: string; text?: string };
 type WaitPhase = "waiting" | "reading" | "thinking";
 
@@ -1050,6 +1051,7 @@ export default function ChatPanel({ onExitTestMode }: ChatPanelProps = {}) {
         content: data.reply,
         ts: data.replyTs || new Date().toISOString(),
         ...(Array.isArray(data.sources) && data.sources.length ? { sources: data.sources } : {}),
+        ...(data.artifact ? { artifact: data.artifact } : {}),
         ...(data.replyTs ? {} : { local: true }),
       };
       const stamped = data.userTs
@@ -1134,6 +1136,11 @@ export default function ChatPanel({ onExitTestMode }: ChatPanelProps = {}) {
     for (const m of ready.slice(0, 2)) {
       const base = m.fileName.replace(/\.[^.]+$/, "");
       out.push({ label: `Resuma o material ${base}`, text: `Resuma o material ${m.fileName}` });
+    }
+    const creatable = ready.find((m) => isInstructor || m.studentCanDownload);
+    if (creatable) {
+      const base = creatable.fileName.replace(/\.[^.]+$/, "");
+      out.splice(1, 0, { label: `Crie um mapa mental de ${base}`, text: `Crie um mapa mental do material ${creatable.fileName}` });
     }
     if (ready.length >= 2) {
       out.push({ label: "Quais são os pontos principais dos materiais?", text: "Quais são os pontos principais dos materiais da disciplina?" });
@@ -2131,6 +2138,8 @@ export default function ChatPanel({ onExitTestMode }: ChatPanelProps = {}) {
 
         ${RENAME_STYLES}
 
+        ${GENERATED_CARD_STYLES}
+
         .bubble .inline-code {
           font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
           font-size: 0.9em;
@@ -2850,6 +2859,7 @@ export default function ChatPanel({ onExitTestMode }: ChatPanelProps = {}) {
                                 <span>Material consultado:</span> {msg.sources.join(" · ")}
                               </p>
                             )}
+                            {msg.role === "assistant" && msg.artifact && <GeneratedCard artifact={msg.artifact} />}
                             <div className="msg-foot">
                               {msg.role === "assistant" && (
                                 <div className="msg-actions">

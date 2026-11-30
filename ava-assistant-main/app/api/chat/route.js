@@ -1,6 +1,9 @@
 import { embed, chat, chatStream, checkAIConfig } from "../../../lib/ai";
 import { findMentionedDocuments } from "../../../lib/docMatch";
-import { buildAboutSection, isAppQuestion, isOverviewQuestion, saysNoInfo, stripSelfCitation, sameFileName } from "../../../lib/liaInfo";
+import { isAppQuestion, isOverviewQuestion, saysNoInfo, stripSelfCitation, sameFileName } from "../../../lib/liaInfo";
+import { cleanQuestion, detectIntent, trimHistory, selectChunks, buildSystemPrompt, buildDownloadSection } from "../../../lib/promptParts";
+import { chatStarted, chatFinished } from "../../../lib/aiActivity";
+import { tryGenerateFromChat } from "../../../lib/chatGenerateFlow";
 import { searchChunks, hasAnyDocuments, saveConversation, recordPrompt, listStudentDownloadableNames, getDocumentHeaders, listReadyDocumentNames } from "../../../lib/store";
 
 function getCourseId(request) {
@@ -23,22 +26,13 @@ function getRole(request) {
   return request.headers.get("x-ava-role") || "STUDENT";
 }
 
-function looksLikeReferences(text) {
-  const t = text || "";
-  if (/\b(References|Referências|Referencias|Bibliografia|Bibliography)\b/.test(t) && /\[\d+\]/.test(t)) return true;
-  const signals =
-    (t.match(/\((?:19|20)\d{2}[a-z]?\)/g) || []).length +
-    (t.match(/\bet al\b/gi) || []).length +
-    (t.match(/\bdoi\b|https?:\/\/doi\.org/gi) || []).length +
-    (t.match(/\bIn:\s|\bProceedings\b|\bSpringer\b|\bpp\.\s?\d/g) || []).length;
-  return signals >= 4;
-}
-
 const MAX_OVERVIEW_DOCS = 8;
 
-async function searchRelevantChunks(courseId, query, messages, topK = 6) {
+async function searchRelevantChunks(courseId, query, messages, intent, topK = 6) {
+  if (intent.identity) return { chunks: [], mentioned: [], mentionedStrong: false, overview: null, searched: false };
+
   const hasDocs = await hasAnyDocuments(courseId);
-  if (!hasDocs) return { chunks: [], mentioned: [], mentionedStrong: false, overview: null };
+  if (!hasDocs) return { chunks: [], mentioned: [], mentionedStrong: false, overview: null, searched: true };
 
   const lastUser = messages[messages.length - 1]?.content || "";
 
@@ -57,6 +51,7 @@ async function searchRelevantChunks(courseId, query, messages, topK = 6) {
           mentioned: [],
           mentionedStrong: false,
           overview: { names: chunks.map((c) => c.fileName), total: all.length },
+          searched: true,
         };
       }
     }
@@ -87,19 +82,24 @@ async function searchRelevantChunks(courseId, query, messages, topK = 6) {
     found = [...own, ...general.filter((c) => !seen.has(c.id))];
   }
 
-  const headers = await getDocumentHeaders(found.map((c) => c.documentId));
-  const fileNameByDoc = new Map(found.map((c) => [c.documentId, c.fileName]));
-  const present = new Set(found.map((c) => c.id));
-  const headerChunks = [];
-  for (const [documentId, h] of headers) {
-    if (!present.has(h.id)) {
-      headerChunks.push({ id: h.id, documentId, text: h.text, fileName: fileNameByDoc.get(documentId), isHeader: true });
-    } else {
-      const c = found.find((x) => x.id === h.id);
-      if (c) c.isHeader = true;
+  if (mentionedIds.length === 0 || !strong) found = selectChunks(found);
+
+  let headerChunks = [];
+  if (intent.authorship || (strong && mentionedIds.length > 0)) {
+    const headerDocIds = strong && mentionedIds.length > 0 ? mentionedIds : found.map((c) => c.documentId);
+    const headers = await getDocumentHeaders(headerDocIds);
+    const fileNameByDoc = new Map([...found.map((c) => [c.documentId, c.fileName]), ...docs.map((d) => [d.id, d.fileName])]);
+    const present = new Set(found.map((c) => c.id));
+    for (const [documentId, h] of headers) {
+      if (!present.has(h.id)) {
+        headerChunks.push({ id: h.id, documentId, text: h.text, fileName: fileNameByDoc.get(documentId), isHeader: true });
+      } else {
+        const c = found.find((x) => x.id === h.id);
+        if (c) c.isHeader = true;
+      }
     }
   }
-  return { chunks: [...headerChunks, ...found], mentioned, mentionedStrong: strong && mentioned.length > 0, overview: null };
+  return { chunks: [...headerChunks, ...found], mentioned, mentionedStrong: strong && mentioned.length > 0, overview: null, searched: true };
 }
 
 const REFERENTIAL_WORDS = [
@@ -116,78 +116,37 @@ function looksSelfSufficient(text) {
 
 async function buildSearchQuery(messages) {
   const lastMessage = messages[messages.length - 1]?.content || "";
+  const cleaned = cleanQuestion(lastMessage);
 
   const recentHistory = messages.slice(-7, -1);
   if (recentHistory.length === 0 || looksSelfSufficient(lastMessage)) {
-    return lastMessage;
+    return cleaned;
   }
 
-  const historyText = recentHistory
-    .map((m) => `${m.role === "user" ? "Aluno" : "LIA"}: ${m.content}`)
-    .join("\n");
+  const lastOf = (role) => [...recentHistory].reverse().find((m) => m.role === role)?.content || "";
+  const prevUser = lastOf("user");
+  const prevAnswer = stripSelfCitation(lastOf("assistant"));
+  const fallback = prevUser ? `${cleanQuestion(prevUser)} ${cleaned}`.slice(0, 400) : cleaned;
 
   const rewritePrompt = [
     {
       role: "system",
       content:
-        "Você reformula a pergunta de um chat numa única pergunta de busca, objetiva e autossuficiente. Incorpore o assunto da conversa recente SÓ quando a pergunta atual depender dele pra fazer sentido sozinha (pronomes como \"ele\"/\"isso\", perguntas curtas de acompanhamento). Se a pergunta atual já é clara e autossuficiente, repita ela quase sem alteração — nunca puxe assunto de mensagens antigas que não tem relação com a pergunta atual. Responda APENAS com a pergunta reformulada, sem aspas, sem explicação.",
+        "Você transforma a pergunta de um chat numa única pergunta de busca, objetiva e autossuficiente. Use o assunto da conversa recente SÓ quando a pergunta atual depender dele para fazer sentido (pronomes como \"ele\"/\"isso\", pergunta curta de acompanhamento). Se a pergunta atual já é clara, repita-a quase sem alteração. Responda APENAS com a pergunta, sem aspas e sem explicação.",
     },
     {
       role: "user",
-      content: `Histórico recente:\n${historyText}\n\nPergunta atual: "${lastMessage}"\n\nPergunta reformulada:`,
+      content: `Pergunta anterior: "${prevUser.slice(0, 300)}"\nInício da resposta anterior: "${prevAnswer.slice(0, 250)}"\nPergunta atual: "${lastMessage.slice(0, 400)}"\n\nPergunta de busca:`,
     },
   ];
 
   try {
-    const rewritten = await chat(rewritePrompt, { num_predict: 60 });
-    return rewritten?.trim() || lastMessage;
+    const rewritten = (await chat(rewritePrompt, { think: false, num_predict: 48 }))?.trim().replace(/^["“]|["”]$/g, "");
+    return rewritten && rewritten.length >= 3 && rewritten.length <= 300 ? rewritten : fallback;
   } catch {
-    return lastMessage;
+    return fallback;
   }
 }
-
-const BASE_SYSTEM_PROMPT = `Você é a LIA, assistente virtual da Univassouras. Ajude alunos e professores de forma simpática, clara e direta — como uma atendente humana experiente.
-
-REGRAS IMPORTANTES:
-- Priorize sempre o material da disciplina como fonte principal da resposta. Pode explicar e reformular esse conteúdo com suas próprias palavras — não precisa citar literalmente.
-- Pode complementar a explicação com conhecimento geral seu sobre o assunto, quando isso ajudar o entendimento — mas SEMPRE deixando claro o que vem do material da disciplina e o que é conhecimento complementar seu (ex: "o material não detalha isso, mas de forma geral..."). Nunca misture os dois sem essa distinção.
-- Nunca invente fatos específicos (nomes, eventos, datas, números, afirmações institucionais) atribuindo-os ao material da disciplina quando eles não estão lá. Se não tiver certeza de uma informação complementar, prefira omitir a arriscar errar.
-- Se não souber, encaminhe para o suporte correto
-- Use linguagem natural e acolhedora, sem ser formal demais
-- Respostas objetivas — sem enrolação
-- AUTORIA: os autores de um documento são SOMENTE os nomes que aparecem no trecho marcado "INÍCIO DO DOCUMENTO" (logo abaixo do título). Nomes dentro de trechos marcados "LISTA DE REFERÊNCIAS" (ou no formato "Sobrenome AB (2025) Título...") são autores de OUTRAS obras citadas — nunca diga que são autores do documento, nem que o documento foi escrito para o evento/ano de uma obra citada. Não atribua cargo (estudante, professor...) nem instituição a ninguém se o texto não disser isso explicitamente. Se o início do documento não estiver disponível, diga que não consegue confirmar os autores em vez de adivinhar.
-- IDIOMA: responda SEMPRE no mesmo idioma da última pergunta da pessoa (por padrão, português do Brasil). Isso vale mesmo quando os trechos do material estiverem em outro idioma, como inglês: nesse caso, explique o conteúdo em português. Se citar um trecho em outro idioma, traduza e avise que é uma tradução. Só mantenha em outro idioma termos técnicos, nomes próprios e títulos de obras.`;
-
-function buildDownloadSection(released, role) {
-  const MAX_NAMES = 40;
-  const list =
-    released.length > 0
-      ? released.slice(0, MAX_NAMES).map((n) => `- ${n}`).join("\n") +
-        (released.length > MAX_NAMES ? `\n- ... e mais ${released.length - MAX_NAMES}` : "")
-      : "(nenhum material está liberado para download no momento)";
-
-  const roleLine =
-    role === "INSTRUCTOR"
-      ? "Quem está conversando é o PROFESSOR: ele pode liberar ou bloquear o download de cada material na aba Materiais (chave \"Aluno pode abrir e baixar o material\") ou na aba Conteúdos do painel do professor."
-      : "Quem está conversando é um ALUNO: só o professor pode liberar um material para download.";
-
-  return `## DOWNLOAD DOS MATERIAIS DA DISCIPLINA
-
-O aplicativo tem uma aba "Materiais" (na barra lateral no computador e na barra inferior no celular). Nela, o aluno pode ABRIR e BAIXAR o arquivo original dos materiais que o professor liberou, e há o botão "Baixar todos os liberados (.zip)".
-
-Materiais liberados para download agora:
-${list}
-
-${roleLine}
-
-Regras sobre download:
-- Se perguntarem se dá para baixar/abrir um material: confira se o nome dele está na lista de liberados acima. Se estiver, diga que sim e oriente a abrir a aba "Materiais" e usar os botões "Abrir" ou "Baixar". Se não estiver na lista, diga que ele ainda não foi liberado e que só o professor pode liberar.
-- Você NÃO envia arquivos nem links pelo chat; a aba "Materiais" é o único caminho. Nunca invente links, sites ou outros lugares onde o arquivo estaria disponível.
-- Se a lista estiver vazia, diga que nenhum material foi liberado para download ainda.`;
-}
-
-const NO_CONTENT_NOTICE =
-  "O professor da disciplina ainda não adicionou nenhum material na área de IA (isso é diferente dos arquivos que já estão na disciplina no AVA). Peça a ele para enviar o conteúdo por lá — assim que fizer isso, eu já consigo te ajudar.";
 
 function cleanMessages(raw, nowIso) {
   if (!Array.isArray(raw)) return [];
@@ -201,6 +160,10 @@ function cleanMessages(raw, nowIso) {
       if (m.role === "assistant") {
         if (Array.isArray(m.sources)) out.sources = m.sources.filter((s) => typeof s === "string").slice(0, 5).map((s) => s.slice(0, 200));
         if (m.feedback === "up" || m.feedback === "down") out.feedback = m.feedback;
+        const a = m.artifact;
+        if (a && typeof a.id === "string" && a.id.length <= 60 && (a.kind === "RESUMO" || a.kind === "MAPA")) {
+          out.artifact = { id: a.id, kind: a.kind, title: String(a.title || "").slice(0, 200) };
+        }
       }
       return out;
     });
@@ -255,84 +218,73 @@ async function generateReply(request, ctx, emit) {
 
   await saveConversation(courseId, userSub, messages, courseLabel);
 
-  const searchQuery = await buildSearchQuery(messages);
-  const { chunks: relevantChunks, mentioned, mentionedStrong, overview } = await searchRelevantChunks(courseId, searchQuery, messages);
-
-  const hasMaterial = relevantChunks.length > 0;
-  const context = relevantChunks
-    .map((chunk) => {
-      const role = chunk.isHeader
-        ? " — INÍCIO DO DOCUMENTO (título, autores e instituição do próprio documento)"
-        : looksLikeReferences(chunk.text)
-        ? " — LISTA DE REFERÊNCIAS (obras de TERCEIROS citadas pelo documento; os nomes aqui NÃO são autores do documento)"
-        : "";
-      return `[Arquivo: ${chunk.fileName}${role}]\n${chunk.text}`;
-    })
-    .join("\n\n---\n\n");
-  let downloadSection = "";
+  let generated = null;
   try {
-    downloadSection = buildDownloadSection(await listStudentDownloadableNames(courseId), role);
+    generated = await tryGenerateFromChat({ courseId, userSub, userName, role, messages });
   } catch (e) {
-    console.error("Erro ao listar materiais liberados:", e);
+    console.error("Erro ao tratar pedido de material:", e);
+    generated = { reply: "Não consegui iniciar a criação do material agora. Tente de novo em alguns instantes." };
+  }
+  if (generated) {
+    emit({ type: "status", phase: "thinking" });
+    emit({ type: "delta", text: generated.reply });
+    const replyTs = new Date().toISOString();
+    const { expiresAt } = await saveConversation(
+      courseId,
+      userSub,
+      [...messages, { role: "assistant", content: generated.reply, ts: replyTs, ...(generated.artifact ? { artifact: generated.artifact } : {}) }],
+      courseLabel
+    );
+    return { reply: generated.reply, expiresAt, replyTs, sources: [], artifact: generated.artifact, userTs: messages[messages.length - 1]?.ts };
   }
 
-  const mentionedSection =
-    mentioned.length > 0
-      ? `\n\n---\n\n## MATERIAL CITADO NA PERGUNTA\n\nA pessoa se referiu especificamente a: ${mentioned.map((n) => `"${n}"`).join("; ")}.\nResponda com base nesse(s) material(is). Ignore trechos de outros arquivos, a menos que a pergunta peça comparação. Nunca atribua a esse material informações que estejam em trechos de outro arquivo.`
-      : "";
+  const lastQuestion = messages[messages.length - 1]?.content || "";
+  const previousQuestion = [...messages].slice(0, -1).reverse().find((m) => m.role === "user")?.content || "";
+  const intent = detectIntent(lastQuestion, previousQuestion);
 
-  const materialSection = hasMaterial
-    ? `## TRECHOS RELEVANTES DO MATERIAL DA DISCIPLINA
+  const searchQuery = intent.identity ? lastQuestion : await buildSearchQuery(messages);
+  const { chunks: relevantChunks, mentioned, mentionedStrong, overview, searched } = await searchRelevantChunks(
+    courseId,
+    searchQuery,
+    messages,
+    intent
+  );
+  const hasMaterial = relevantChunks.length > 0;
 
-Use as informações abaixo como base principal da resposta às perguntas sobre o conteúdo da disciplina. Pode explicar
-com suas próprias palavras e complementar com conhecimento geral quando
-fizer sentido, desde que deixe claro o que vem do material e o que é
-complementar. Se os trechos não tiverem relação com a pergunta, ou
-cobrirem só parte dela, diga isso claramente. Perguntas sobre a própria LIA, o aplicativo ou a pessoa que conversa
-são respondidas pela seção "SOBRE VOCÊ (LIA) E O APLICATIVO", nunca por estes trechos.
+  let downloadSection = null;
+  if (intent.download) {
+    try {
+      downloadSection = buildDownloadSection(await listStudentDownloadableNames(courseId), role);
+    } catch (e) {
+      console.error("Erro ao listar materiais liberados:", e);
+    }
+  }
 
-${context}`
-    : `## MATERIAL DA DISCIPLINA
-
-O professor ainda não adicionou nenhum material na área de IA. Se a pergunta for sobre o conteúdo da disciplina, responda com esta mensagem: "${NO_CONTENT_NOTICE}"
-Perguntas sobre a própria LIA, o aplicativo ou a pessoa que conversa podem ser respondidas normalmente com a seção "SOBRE VOCÊ (LIA) E O APLICATIVO".`;
-
-  const aboutSection = buildAboutSection({
-    userName,
-    role,
-    courseName: courseLabel,
-    question: `${messages[messages.length - 1]?.content || ""} ${searchQuery}`,
+  const systemWithContext = buildSystemPrompt({
+    intent,
+    who: { userName, role, courseName: courseLabel },
+    aboutQuestion: `${lastQuestion} ${searchQuery}`,
+    mentioned,
+    overview,
+    downloadSection,
+    chunks: relevantChunks,
+    searched,
   });
-
-  const overviewSection = overview
-    ? `\n\n---\n\n## VISÃO GERAL DOS MATERIAIS\n\nA pessoa pediu uma visão geral. A disciplina tem ${overview.total} material(is) pronto(s) e abaixo vai o INÍCIO de ${overview.names.length} deles: ${overview.names.map((n) => `"${n}"`).join("; ")}. Responda citando CADA um desses materiais pelo nome do arquivo, com 1 ou 2 frases sobre o assunto dele, com base no trecho inicial. Não deixe nenhum de fora e não invente conteúdo além do que está nos trechos.${overview.total > overview.names.length ? ` Avise que há mais ${overview.total - overview.names.length} material(is) que não foram detalhados aqui.` : ""}`
-    : "";
-
-  const systemWithContext = `${BASE_SYSTEM_PROMPT}${mentionedSection}${overviewSection}
-
----
-
-${aboutSection}
-
----
-
-${downloadSection}
-
----
-
-${materialSection}
-
----
-
-LEMBRETE FINAL: escreva a resposta no idioma da última pergunta da pessoa (português do Brasil, a menos que ela tenha escrito em outro idioma), mesmo que os trechos acima estejam em inglês.`;
 
   const ollamaMessages = [
     { role: "system", content: systemWithContext },
-    ...messages.map((msg) => ({
+    ...trimHistory(messages).map((msg) => ({
       role: msg.role === "assistant" ? "assistant" : "user",
       content: msg.role === "assistant" ? stripSelfCitation(msg.content) : msg.content,
     })),
   ];
+
+  const promptChars = ollamaMessages.reduce((n, m) => n + m.content.length, 0);
+  console.log(
+    `[prompt] ${promptChars} car. (~${Math.round(promptChars / 3.6)} tokens) | trechos: ${relevantChunks.length} | ` +
+      `busca: "${searchQuery.slice(0, 80)}" | ` +
+      Object.entries(intent).filter(([, v]) => v).map(([k]) => k).join(",")
+  );
 
   emit({ type: "status", phase: "thinking" });
   let reply = await chatStream(ollamaMessages, {}, (evt) => {
@@ -341,7 +293,6 @@ LEMBRETE FINAL: escreva a resposta no idioma da última pergunta da pessoa (port
   reply = stripSelfCitation(reply);
   if (!reply) reply = EMPTY_REPLY_NOTICE;
   const replyTs = new Date().toISOString();
-  const lastQuestion = messages[messages.length - 1]?.content || "";
   const aboutApp = !mentionedStrong && isAppQuestion(lastQuestion);
   let sources = [];
   if (hasMaterial && !aboutApp && !saysNoInfo(reply)) {
@@ -410,10 +361,13 @@ export async function POST(request) {
   };
 
   if (request.headers.get("x-lia-stream") !== "1") {
+    chatStarted();
     try {
       return Response.json(await generateReply(request, ctx, () => {}));
     } catch (error) {
       return Response.json({ reply: await failureReply(error, ctx) });
+    } finally {
+      chatFinished();
     }
   }
 
@@ -426,11 +380,14 @@ export async function POST(request) {
         } catch {
         }
       };
+      chatStarted();
       try {
         const result = await generateReply(request, ctx, send);
         send({ type: "done", ...result });
       } catch (error) {
         send({ type: "done", reply: await failureReply(error, ctx) });
+      } finally {
+        chatFinished();
       }
       try {
         controller.close();

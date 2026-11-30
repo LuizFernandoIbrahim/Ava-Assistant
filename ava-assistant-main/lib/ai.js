@@ -5,6 +5,10 @@ const AI_EMBED_MODEL = process.env.AI_EMBED_MODEL;
 const AI_VISION_MODEL = process.env.AI_VISION_MODEL;
 const AI_NUM_CTX = Number(process.env.AI_NUM_CTX) || 8192;
 
+const AI_THINK = String(process.env.AI_THINK || "false").toLowerCase() === "true";
+
+const AI_KEEP_ALIVE = process.env.AI_KEEP_ALIVE || "30m";
+
 function authHeaders() {
   const headers = { "Content-Type": "application/json" };
   if (AI_API_KEY) headers["Authorization"] = `Bearer ${AI_API_KEY}`;
@@ -23,7 +27,7 @@ export async function embed(text) {
   const res = await fetch(`${AI_BASE_URL}/api/embed`, {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ model: AI_EMBED_MODEL, input: text }),
+    body: JSON.stringify({ model: AI_EMBED_MODEL, input: text, keep_alive: AI_KEEP_ALIVE }),
   });
 
   if (!res.ok) {
@@ -35,6 +39,7 @@ export async function embed(text) {
 }
 
 export async function chat(messages, options = {}, attempt = 1) {
+  const { think, format, ...ollamaOptions } = options;
   try {
     const res = await fetch(`${AI_BASE_URL}/api/chat`, {
       method: "POST",
@@ -43,7 +48,10 @@ export async function chat(messages, options = {}, attempt = 1) {
         model: AI_CHAT_MODEL,
         messages,
         stream: false,
-        options: { temperature: 0, num_ctx: AI_NUM_CTX, ...options },
+        think: think ?? AI_THINK,
+        keep_alive: AI_KEEP_ALIVE,
+        ...(format ? { format } : {}),
+        options: { temperature: 0, num_ctx: AI_NUM_CTX, ...ollamaOptions },
       }),
     });
 
@@ -105,6 +113,7 @@ export function createThinkFilter() {
 }
 
 export async function chatStream(messages, options = {}, onEvent = () => {}, attempt = 1) {
+  const { think, ...ollamaOptions } = options;
   let started = false;
   try {
     const res = await fetch(`${AI_BASE_URL}/api/chat`, {
@@ -114,7 +123,9 @@ export async function chatStream(messages, options = {}, onEvent = () => {}, att
         model: AI_CHAT_MODEL,
         messages,
         stream: true,
-        options: { temperature: 0, num_ctx: AI_NUM_CTX, ...options },
+        think: think ?? AI_THINK,
+        keep_alive: AI_KEEP_ALIVE,
+        options: { temperature: 0, num_ctx: AI_NUM_CTX, ...ollamaOptions },
       }),
     });
 

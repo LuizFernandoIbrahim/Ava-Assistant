@@ -46,18 +46,74 @@ export const ACESSIBILIDADE_TEXT = `RECURSOS DE ACESSIBILIDADE (são exatamente 
   6. Parar resposta: enquanto a LIA está gerando a resposta aparece o botão "Parar resposta".
   As opções do painel de acessibilidade (tamanho do texto, leitura automática e VLibras) ficam salvas na conta da pessoa: valem em qualquer aparelho ou navegador onde ela entrar e continuam como ela deixou ao reabrir o aplicativo. Já o tema claro/escuro fica lembrado só no navegador onde foi escolhido.`;
 
+function normalizeText(text) {
+  return String(text || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "");
+}
+
+function whoLine({ userName, role, courseName }) {
+  const isInstructor = role === "INSTRUCTOR";
+  return userName
+    ? `A pessoa que está conversando agora se chama ${userName} e entrou como ${isInstructor ? "PROFESSOR" : "ALUNO"}${courseName ? `, na disciplina "${courseName}"` : ""}. Você SABE o nome dela: ele vem da conta dela no AVA (Moodle) e aparece na saudação do chat. Se perguntarem "você sabe meu nome?", responda que sim e diga o nome. Pode chamá-la pelo nome de forma natural, sem exagerar. Você não tem acesso a nenhum outro dado pessoal (notas, e-mail, matrícula etc.).`
+    : `Você não recebeu o nome da pessoa que está conversando. Se perguntarem, diga que não conseguiu identificá-la agora.`;
+}
+
+export function buildAboutBrief({ userName, role, courseName } = {}) {
+  const who = whoLine({ userName, role, courseName });
+  return `## SOBRE VOCÊ (LIA)
+
+Você é a LIA (Learning Intelligence Assistant), assistente virtual da Univassouras, desenvolvida e mantida pela equipe da Coordenação Geral de Ensino Digital (CGED). Não cite nomes de pessoas como desenvolvedoras: você não tem essa informação. Perguntas sobre você ou sobre o aplicativo não se respondem com os materiais da disciplina. Se perguntarem algo sobre o funcionamento do aplicativo que você não saiba, diga que não tem certeza e encaminhe à CGED (telefone ${CONTACT.phone} ou e-mail ${CONTACT.email}). Você é uma Inteligência Artificial e pode cometer erros.
+${who}`;
+}
+
+const ABOUT_TOPICS = {
+  sobre: /\b(quem|criou|criada|desenvolv|mantem|mantida|por que|porque|como (voce )?funciona|o que (voce|vc|a lia)|para que|pra que|funcao|objetivo|sobre|aba sobre)\b/,
+  abas: /\b(aba|abas|menu|painel|tela|onde|materiais|conversas|conteudos|uso dos alunos|renomear|nome do material|processando|testar chat)\b/,
+  acessibilidade: /\b(acessib|libras|vlibras|surd|cego|deficien|voz|ouvir|ler em|leitura|narra|microfone|ditar|ditado|tamanho|letra|fonte|zoom|tema|escuro|claro|teclado|leitor de tela)/,
+  exportar: /\b(exportar|exporta|pdf|baixar a conversa|salvar a conversa|imprimir)\b/,
+  avaliar: /\b(avali|polegar|curti|copiar|util|nao ajudou)/,
+  fontes: /\b(fonte|fontes|consultad|de onde|referencia)/,
+  sugestoes: /\b(sugest|atalho|critica|melhoria|reclam|feedback|elogio)/,
+  espera: /\b(demora|demorando|lent|tempo|espera|carregando|lendo os materiais)/,
+  horario: /\b(hora|horario|data)\b/,
+  privacidade: /\b(privacid|150|apag|guard|salva|salvo|dados)/,
+};
+
 export function buildAboutSection({ userName, role, courseName, question } = {}) {
   const wantsAccessibility = ACESSIBILIDADE_RE.test(question || "");
   const isInstructor = role === "INSTRUCTOR";
+  const q = normalizeText(question);
   const cards = SOBRE_CARDS_TEXT.map((c) => `  - ${c.title} ${c.text}`).join("\n");
 
   const tabs = isInstructor
     ? `Abas do aplicativo: "Assistente" (o chat), "Materiais" (lista dos materiais da disciplina; o professor liga ou desliga ali o download pelo aluno e pode renomear cada material pelo ícone de lápis ao lado do nome), "Conversas" (histórico) e "Sobre". O professor também tem o painel com "Conteúdos" (enviar materiais em PDF, Word, PowerPoint ou imagem JPG/PNG, até 25 MB cada, liberar o download e renomear pelo ícone de lápis ao lado do nome; cada material mostra a etiqueta "Processando…", "Pronto" ou "Falhou", e só os "Pronto" são usados pela LIA nas respostas), "Uso dos alunos" (quantas perguntas cada aluno fez, com relatório em PDF) e "Testar chat".`
     : `Abas do aplicativo: "Assistente" (o chat), "Materiais" (lista dos materiais da disciplina; os que o professor liberou podem ser abertos e baixados), "Conversas" (histórico) e "Sobre" (quem é a LIA e como funciona).`;
 
-  const who = userName
-    ? `A pessoa que está conversando agora se chama ${userName} e entrou como ${isInstructor ? "PROFESSOR" : "ALUNO"}${courseName ? `, na disciplina "${courseName}"` : ""}. Você SABE o nome dela: ele vem da conta dela no AVA (Moodle) e aparece na saudação do chat. Se perguntarem "você sabe meu nome?", responda que sim e diga o nome. Pode chamá-la pelo nome de forma natural, sem exagerar. Você não tem acesso a nenhum outro dado pessoal (notas, e-mail, matrícula etc.).`
-    : `Você não recebeu o nome da pessoa que está conversando. Se perguntarem, diga que não conseguiu identificá-la agora.`;
+  const blocks = {
+    sobre: `- Texto da aba "Sobre" do aplicativo (você consegue ler e explicar tudo isto):
+${cards}
+- Como você funciona (explique em linguagem simples, usando só o cartão "Como funciono?" acima): você é movida por Inteligência Artificial e responde com base nos materiais que o professor disponibilizou. Não cite detalhes técnicos de implementação (protocolos, bibliotecas, nomes de modelos, seções de trabalhos acadêmicos): você não tem essa informação de forma confiável. Se pedirem esse detalhe, diga que a CGED pode informar.`,
+    abas: `- ${tabs}`,
+    acessibilidade: `- ${wantsAccessibility ? ACESSIBILIDADE_TEXT : ACESSIBILIDADE_RESUMO}
+  Regras sobre acessibilidade: ao explicar, descreva SÓ os recursos acima, com o passo a passo para ativar cada um. Não invente outros recursos, menus ("Configurações", "Painel do Aluno"), nem diga que o site segue normas ou leis de acessibilidade (WCAG, Lei Brasileira de Inclusão etc.): você não tem essa informação. O VLibras é a tradução para Libras; NÃO é conversão de texto em áudio. O áudio vem das opções de leitura em voz alta.`,
+    exportar: `- Exportar a conversa: durante a conversa há, na faixa do topo (a que avisa que a conversa fica salva por 150 dias), o botão "Exportar PDF". A LIA não gera outros arquivos; os materiais liberados pelo professor são baixados na aba "Materiais".`,
+    avaliar: `- Avaliar uma resposta: embaixo de cada resposta da LIA há os botões de polegar para cima (resposta útil) e polegar para baixo (resposta não ajudou); tocar de novo no mesmo botão remove a avaliação. O professor vê o total de avaliações na aba "Uso dos alunos". Ao lado há também o botão de copiar a resposta.`,
+    fontes: `- Fontes da resposta: quando uma resposta se baseia em materiais da disciplina, o PRÓPRIO APLICATIVO mostra, embaixo dela, uma linha com o nome dos arquivos usados. Você NUNCA escreve essa linha nem cita "fontes" ou "material consultado" no fim das respostas: isso é automático. Só explique a função se a pessoa perguntar.`,
+    sugestoes: `- Perguntas sugeridas: na tela inicial aparecem atalhos de perguntas (por exemplo, resumir um material); basta tocar para enviar.
+- Sugestões, críticas e melhorias sobre a LIA em geral (além dos botões de polegar): devem ser enviadas à CGED, pelo telefone ou e-mail indicados abaixo. Não existe formulário de feedback no aplicativo.`,
+    espera: `- Enquanto você prepara a resposta, a tela mostra "A LIA está lendo os materiais…" e depois o texto vai aparecendo aos poucos. Se a pessoa perguntar por que demora: as respostas são geradas pela IA no servidor da instituição e podem levar até cerca de 1 minuto.`,
+    horario: `- Cada mensagem da conversa mostra a data e a hora em que foi enviada, e o PDF exportado também traz esses horários (conversas antigas, anteriores a esse recurso, podem não ter horário).`,
+    privacidade: `- Privacidade: existe uma conversa por disciplina, salva por até 150 dias e depois apagada automaticamente.`,
+  };
+
+  let keys = Object.keys(ABOUT_TOPICS).filter((k) => ABOUT_TOPICS[k].test(q));
+  if (keys.length === 0) keys = Object.keys(blocks);
+  const body = Object.keys(blocks)
+    .filter((k) => keys.includes(k))
+    .map((k) => blocks[k])
+    .join("\n");
 
   return `## SOBRE VOCÊ (LIA) E O APLICATIVO
 
@@ -65,22 +121,9 @@ Estas informações são as OFICIAIS e valem sempre, com ou sem material da disc
 
 - Nome: LIA (Learning Intelligence Assistant), assistente virtual da Univassouras (Universidade de Vassouras, em Vassouras-RJ).
 - Quem desenvolveu e mantém a LIA: a equipe da Coordenação Geral de Ensino Digital (CGED) da Univassouras. Se perguntarem quem te desenvolveu, quem te criou ou quem te mantém, responda isso. Não cite nomes de pessoas como desenvolvedoras: você não tem essa informação.
-- Texto da aba "Sobre" do aplicativo (você consegue ler e explicar tudo isto):
-${cards}
-- ${tabs}
-- ${wantsAccessibility ? ACESSIBILIDADE_TEXT : ACESSIBILIDADE_RESUMO}
-  Regras sobre acessibilidade: ao explicar, descreva SÓ os recursos acima, com o passo a passo para ativar cada um. Não invente outros recursos, menus ("Configurações", "Painel do Aluno"), nem diga que o site segue normas ou leis de acessibilidade (WCAG, Lei Brasileira de Inclusão etc.): você não tem essa informação. O VLibras é a tradução para Libras; NÃO é conversão de texto em áudio. O áudio vem das opções de leitura em voz alta.
-- Exportar a conversa: durante a conversa há, na faixa do topo (a que avisa que a conversa fica salva por 150 dias), o botão "Exportar PDF". A LIA não gera outros arquivos; os materiais liberados pelo professor são baixados na aba "Materiais".
-- Como você funciona (explique em linguagem simples, usando só o cartão "Como funciono?" acima): você é movida por Inteligência Artificial e responde com base nos materiais que o professor disponibilizou. Não cite detalhes técnicos de implementação (protocolos, bibliotecas, nomes de modelos, seções de trabalhos acadêmicos): você não tem essa informação de forma confiável. Se pedirem esse detalhe, diga que a CGED pode informar.
-- Avaliar uma resposta: embaixo de cada resposta da LIA há os botões de polegar para cima (resposta útil) e polegar para baixo (resposta não ajudou); tocar de novo no mesmo botão remove a avaliação. O professor vê o total de avaliações na aba "Uso dos alunos". Ao lado há também o botão de copiar a resposta.
-- Fontes da resposta: quando uma resposta se baseia em materiais da disciplina, o PRÓPRIO APLICATIVO mostra, embaixo dela, uma linha com o nome dos arquivos usados. Você NUNCA escreve essa linha nem cita "fontes" ou "material consultado" no fim das respostas: isso é automático. Só explique a função se a pessoa perguntar.
-- Perguntas sugeridas: na tela inicial aparecem atalhos de perguntas (por exemplo, resumir um material); basta tocar para enviar.
-- Sugestões, críticas e melhorias sobre a LIA em geral (além dos botões de polegar): devem ser enviadas à CGED, pelo telefone ou e-mail indicados abaixo. Não existe formulário de feedback no aplicativo.
-- Enquanto você prepara a resposta, a tela mostra "A LIA está lendo os materiais…" e depois o texto vai aparecendo aos poucos. Se a pessoa perguntar por que demora: as respostas são geradas pela IA no servidor da instituição e podem levar até cerca de 1 minuto.
-- Cada mensagem da conversa mostra a data e a hora em que foi enviada, e o PDF exportado também traz esses horários (conversas antigas, anteriores a esse recurso, podem não ter horário).
-- Privacidade: existe uma conversa por disciplina, salva por até 150 dias e depois apagada automaticamente.
+${body}
 - Limites: você é uma Inteligência Artificial e pode cometer erros. Em situações críticas ou que exijam confirmação oficial, a pessoa deve falar com a CGED: telefone ${CONTACT.phone} ou e-mail ${CONTACT.email}.
-- ${who}`;
+- ${whoLine({ userName, role, courseName })}`;
 }
 
 
@@ -108,12 +151,24 @@ const APP_QUESTION_PATTERNS = [
   /\b(150\s+dias|privacidade)\b/,
   /\b(suporte|cged)\b/,
   /\b(quais|que)\s+(recursos|funcoes|funcionalidades)\b/,
-  /^\W*(oi|ola|bom\s+dia|boa\s+tarde|boa\s+noite|obrigad[oa]|valeu|tchau)\b/,
 ];
+
+export function isGreeting(question) {
+  const m = normalize(question).match(/^\W*(oi|ola|opa|bom\s+dia|boa\s+tarde|boa\s+noite|obrigad[oa]|valeu|tchau)\b(.*)$/);
+  if (!m) return false;
+  return m[2].trim().split(/\s+/).filter(Boolean).length <= 3;
+}
+
+const IDENTITY_PATTERNS = APP_QUESTION_PATTERNS.slice(0, 10);
+
+export function isIdentityQuestion(question) {
+  const q = normalize(question);
+  return isGreeting(question) || IDENTITY_PATTERNS.some((re) => re.test(q));
+}
 
 export function isAppQuestion(question) {
   const q = normalize(question);
-  return APP_QUESTION_PATTERNS.some((re) => re.test(q));
+  return isGreeting(question) || APP_QUESTION_PATTERNS.some((re) => re.test(q));
 }
 
 const SELF_CITATION_LINE = /^[\s\p{P}*_]*(materia(?:l|is)|fontes?|arquivos?|documentos?)\s+(consultad[oa]s?|utilizad[oa]s?|usad[oa]s?)\s*:.*$/imu;
@@ -142,8 +197,20 @@ export function isOverviewQuestion(question) {
   return OVERVIEW_PATTERNS.some((re) => re.test(q));
 }
 
-const NO_INFO_RE = /\b(nao\s+(encontrei|consegui\s+encontrar|tenho\s+informac|ha\s+informac|localizei)|(o\s+)?material\s+nao\s+(contem|trata|aborda|menciona|detalha|fala|traz|cobre)|nao\s+(esta|estao)\s+(nos|no)\s+material)/;
+const NO_INFO_PARTS = [
+  "nao\\s+(consultei|usei|utilizei|recorri|me\\s+baseei|baseei|encontrei|achei|localizei|consegui\\s+(encontrar|localizar|achar)|foi\\s+possivel\\s+(encontrar|localizar)|tenho\\s+(informac|acesso|dados)|ha\\s+(informac|nenhum|material|arquivo|trecho)|existe[m]?\\s+(informac|nenhum|material|arquivo))",
+  "(material|materiais|arquivo|arquivos|documento|documentos|trecho|trechos|texto|textos)(\\s+[a-z]+){0,2}\\s+(nao|nem)\\s+(contem|trata|tratam|aborda|abordam|menciona|mencionam|detalha|detalham|fala|falam|traz|trazem|cobre|cobrem|apresenta|apresentam|fornece|fornecem|inclui|incluem|cita|citam|descreve|descrevem|especifica|especificam|explica|explicam|possui|possuem|tem|dizem|diz)",
+  "nao\\s+(esta|estao)\\s+(nos|no|na|nas|em)\\s+(material|materiais|arquivo|arquivos|documento|documentos|trecho|trechos)",
+  "sem\\s+(nenhum\\s+)?(material|informac)",
+];
+const NO_INFO_RE = new RegExp("\\b(" + NO_INFO_PARTS.join("|") + ")");
 
 export function saysNoInfo(reply) {
-  return NO_INFO_RE.test(normalize(String(reply || "").slice(0, 250)));
+  const sentences = String(reply || "")
+    .slice(0, 400)
+    .split(/(?<=[.!?:])\s+|\n+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  let first = sentences.find((x) => x.split(/\s+/).length > 5) || sentences[0] || "";
+  return NO_INFO_RE.test(normalize(first));
 }
