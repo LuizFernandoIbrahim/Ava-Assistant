@@ -1,0 +1,16 @@
+{$DOMAIN} {
+    # A resposta da LIA chega aos poucos (streaming). Por isso /api/chat não pode
+    # ser comprimida (a compressão segura o texto até juntar um bloco) e o proxy
+    # repassa cada pedaço na hora (flush_interval -1).
+    @compress not path /api/chat
+    encode @compress zstd gzip
+
+    # LTI routes must share the app's public hostname: the LTI service writes
+    # ava_session and Next.js verifies that same cookie.
+    @lti path /lti/*
+    reverse_proxy @lti lti:4000
+
+    reverse_proxy app:3000 {
+        flush_interval -1
+    }
+}

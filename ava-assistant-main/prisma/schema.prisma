@@ -1,0 +1,160 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Platform {
+  id            String       @id @default(cuid())
+  name          String
+  platformUrl   String       @unique
+  clientId      String
+  authEndpoint  String
+  tokenEndpoint String
+  keysetUrl     String
+  deployments   Deployment[]
+  createdAt     DateTime     @default(now())
+}
+
+model Deployment {
+  id           String   @id @default(cuid())
+  deploymentId String
+  platform     Platform @relation(fields: [platformId], references: [id])
+  platformId   String
+
+  @@unique([platformId, deploymentId])
+}
+
+model Institution {
+  id      String   @id @default(cuid())
+  name    String
+  courses Course[]
+}
+
+model Course {
+  id            String             @id @default(cuid())
+  institution   Institution        @relation(fields: [institutionId], references: [id])
+  institutionId String
+  ltiContextId  String
+  name          String
+  documents     Document[]
+  memberships   CourseMembership[]
+  conversations Conversation[]
+  usageStats    UsageStat[]
+  feedbacks     ResponseFeedback[]
+  createdAt     DateTime           @default(now())
+
+  @@unique([institutionId, ltiContextId])
+}
+
+enum Role {
+  INSTRUCTOR
+  STUDENT
+}
+
+model User {
+  id          String             @id @default(cuid())
+  ltiSub      String             @unique
+  name        String?
+  email       String?
+  memberships CourseMembership[]
+  createdAt   DateTime           @default(now())
+}
+
+model CourseMembership {
+  id       String @id @default(cuid())
+  user     User   @relation(fields: [userId], references: [id])
+  userId   String
+  course   Course @relation(fields: [courseId], references: [id])
+  courseId String
+  role     Role
+
+  @@unique([userId, courseId])
+}
+
+enum DocumentStatus {
+  PROCESSING
+  READY
+  FAILED
+}
+
+model Document {
+  id         String         @id @default(cuid())
+  course     Course         @relation(fields: [courseId], references: [id])
+  courseId   String
+  fileName   String
+  fileType   String
+  storageUrl String
+  status     DocumentStatus @default(PROCESSING)
+  uploadedBy String
+  fileData           Bytes?
+  studentCanDownload Boolean @default(false)
+  chunks     Chunk[]
+  createdAt  DateTime       @default(now())
+}
+
+model Chunk {
+  id         String   @id @default(cuid())
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  documentId String
+  courseId   String
+  text       String
+  position   Int?
+  embedding Unsupported("vector(768)")
+
+  @@index([courseId])
+}
+
+model Conversation {
+  id        String   @id @default(cuid())
+  course    Course   @relation(fields: [courseId], references: [id])
+  courseId  String
+  userSub   String
+  messages  Json
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+
+  @@unique([courseId, userSub])
+  @@index([expiresAt])
+}
+
+model ResponseFeedback {
+  id        String   @id @default(cuid())
+  course    Course   @relation(fields: [courseId], references: [id])
+  courseId  String
+  userSub   String
+  messageTs String
+  rating    Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([courseId, userSub, messageTs])
+  @@index([courseId])
+}
+
+model UserPreference {
+  id        String   @id @default(cuid())
+  userSub   String   @unique
+  fontScale Float    @default(1)
+  narration Boolean  @default(false)
+  vlibras   Boolean  @default(false)
+  updatedAt DateTime @updatedAt
+}
+
+model UsageStat {
+  id           String   @id @default(cuid())
+  course       Course   @relation(fields: [courseId], references: [id])
+  courseId     String
+  userSub      String
+  userName     String?
+  role         Role
+  promptCount  Int      @default(0)
+  accessCount  Int      @default(0)
+  lastActiveAt DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  @@unique([courseId, userSub])
+}

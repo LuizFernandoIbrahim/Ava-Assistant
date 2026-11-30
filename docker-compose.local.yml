@@ -1,0 +1,50 @@
+# SOMENTE para desenvolvimento local. Não é usado em produção.
+# Sobe os dois bancos que o app e o lti-service precisam, já com a
+# extensão pgvector habilitada. Uso (na raiz do projeto):
+#   docker compose -f docker-compose.local.yml up -d
+name: lia-local
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ava
+      POSTGRES_PASSWORD: ava
+      POSTGRES_DB: ava
+    ports:
+      - "5434:5432"
+    volumes:
+      - lia_local_pg:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - lia_local_mongo:/data/db
+
+  # Transcrição de voz (Whisper via Speaches, API compatível com a da OpenAI).
+  # OPCIONAL: só sobe com o perfil "voz":
+  #   docker compose -f docker-compose.local.yml --profile voz up -d whisper
+  # Roda em CPU. Na primeira subida baixa o modelo (~1 GB) do Hugging Face,
+  # então precisa de internet e leva alguns minutos. Porta 8100 no host
+  # (a 8000 já é do Moodle local).
+  whisper:
+    profiles: ["voz"]
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu
+    restart: unless-stopped
+    ports:
+      - "8100:8000"
+    environment:
+      WHISPER__INFERENCE_DEVICE: cpu
+      PRELOAD_MODELS: '["Systran/faster-whisper-small"]'
+    volumes:
+      - lia_local_whisper:/home/ubuntu/.cache/huggingface/hub
+
+volumes:
+  lia_local_pg:
+  lia_local_mongo:
+  lia_local_whisper:

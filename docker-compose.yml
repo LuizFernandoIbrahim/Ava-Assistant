@@ -1,0 +1,135 @@
+name: ava-assistant
+
+x-app-image: &app-image
+  image: ava-assistant-app:local
+  build:
+    context: ./ava-assistant-main
+    dockerfile: Dockerfile
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set MONGO_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet -u $$MONGO_INITDB_ROOT_USERNAME -p $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval \"db.adminCommand('ping').ok\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  migrate:
+    <<: *app-image
+    restart: "no"
+    command: npx prisma migrate deploy
+    environment: &app-environment
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SESSION_JWT_SECRET: ${SESSION_JWT_SECRET:?set SESSION_JWT_SECRET in .env}
+      AI_BASE_URL: ${AI_BASE_URL:?set AI_BASE_URL in .env}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_CHAT_MODEL: ${AI_CHAT_MODEL:?set AI_CHAT_MODEL in .env}
+      AI_EMBED_MODEL: ${AI_EMBED_MODEL:?set AI_EMBED_MODEL in .env}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_NUM_CTX: ${AI_NUM_CTX:-8192}
+      # Voz: por padrão aponta para o serviço "whisper" deste mesmo compose.
+      # Para desligar o microfone, defina STT_BASE_URL= (vazio) no .env.
+      STT_BASE_URL: ${STT_BASE_URL-http://whisper:8000}
+      STT_MODEL: ${STT_MODEL:-Systran/faster-whisper-small}
+      STT_API_KEY: ${STT_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    <<: *app-image
+    restart: unless-stopped
+    command: npm run start
+    environment: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  cleanup:
+    <<: *app-image
+    restart: unless-stopped
+    command: >-
+      sh -c 'while true; do node scripts/cleanup-expired-conversations.mjs; sleep 86400; done'
+    environment: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  lti:
+    build:
+      context: ./lti-service
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      MONGO_URL: mongodb://${MONGO_ROOT_USERNAME}:${MONGO_ROOT_PASSWORD}@mongo:27017/ava-lti?authSource=admin
+      LTI_SIGNING_KEY: ${LTI_SIGNING_KEY:?set LTI_SIGNING_KEY in .env}
+      SESSION_JWT_SECRET: ${SESSION_JWT_SECRET:?set SESSION_JWT_SECRET in .env}
+      NEXT_APP_URL: https://${DOMAIN:?set DOMAIN in .env}
+      LTI_SERVICE_URL: https://${DOMAIN:?set DOMAIN in .env}
+      MOODLE_URL: ${MOODLE_URL:?set MOODLE_URL in .env}
+      LTI_CLIENT_ID: ${LTI_CLIENT_ID:?set LTI_CLIENT_ID in .env}
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  # Transcrição de voz (Whisper via Speaches, API compatível com a da OpenAI).
+  # Roda em CPU (a GPU já é do Ollama) e só é acessado pelo app, dentro da rede
+  # do compose: não publica porta. Na primeira subida baixa a imagem (~1,2 GB) e,
+  # no primeiro start, o modelo (~1 GB) do Hugging Face.
+  whisper:
+    image: ghcr.io/speaches-ai/speaches:0.9.0-rc.3-cpu
+    restart: unless-stopped
+    environment:
+      WHISPER__INFERENCE_DEVICE: cpu
+      PRELOAD_MODELS: '["Systran/faster-whisper-small"]'
+    volumes:
+      - whisper_data:/home/ubuntu/.cache/huggingface/hub
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+      - lti
+
+volumes:
+  postgres_data:
+  mongo_data:
+  whisper_data:
+  caddy_data:
+  caddy_config:
